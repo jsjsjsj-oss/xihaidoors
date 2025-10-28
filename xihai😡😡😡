@@ -1,0 +1,335 @@
+--[[Doors 精准透视 + 功能优化版（最终语法修复）]]
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+local StarterGui = game:GetService("StarterGui")
+
+local player = Players.LocalPlayer
+
+-- 物品配置（区分可交互/不可交互）
+local itemConfig = {
+    openableDoor = {
+        color = Color3.fromRGB(0, 255, 255),  -- 可开门-量子蓝
+        label = "可开门"
+    },
+    cabinet = {
+        color = Color3.fromRGB(255, 165, 0),  -- 柜子-量子橙
+        label = "柜子"
+    },
+    hideSpot = {
+        color = Color3.fromRGB(148, 0, 211),  -- 躲藏点-量子紫
+        label = "躲藏点"
+    },
+    key = {
+        color = Color3.fromRGB(50, 205, 50),  -- 钥匙-量子绿
+        label = "钥匙"
+    },
+    crucifix = {
+        color = Color3.fromRGB(255, 255, 0),  -- 十字架-量子黄
+        label = "十字架"
+    },
+    vitamins = {
+        color = Color3.fromRGB(255, 105, 180), -- 维他命-量子粉
+        label = "维他命"
+    },
+    lockpick = {
+        color = Color3.fromRGB(255, 140, 0),  -- 撬锁器-量子橙
+        label = "撬锁器"
+    },
+    coin = {
+        color = Color3.fromRGB(255, 215, 0),  -- 金币-量子金
+        label = "金币"
+    },
+    drawer = {
+        color = Color3.fromRGB(139, 69, 19),  -- 抽屉-量子棕
+        label = "抽屉"
+    },
+    nightvision = {
+        color = Color3.fromRGB(0, 255, 0),    -- 夜视仪-量子绿
+        label = "夜视仪"
+    },
+    monster = {
+        color = Color3.fromRGB(255, 0, 0),    -- 怪物-量子红
+        label = "怪物"
+    }
+}
+
+-- 状态跟踪
+local trackedItems = {}
+local detectedMonsters = {}
+
+-- 完全屏蔽Eyes机制（删除模型+禁用扣血）
+function blockEyesCompletely()
+    -- 删除Eyes模型
+    for _, obj in ipairs(Workspace:GetDescendants()) do
+        if string.find(obj.Name, "Eyes") then
+            pcall(function()
+                obj:Destroy()
+            end)
+        end
+    end
+    -- 禁用Eyes扣血
+    local humanoid = player.Character and player.Character:FindFirstChild("Humanoid")
+    if humanoid then
+        humanoid:GetPropertyChangedSignal("Health"):Connect(function()
+            if humanoid.Health < humanoid.MaxHealth then
+                humanoid.Health = humanoid.MaxHealth
+            end
+        end)
+    end
+end
+
+-- 观测物品（仅模型/可支持大块交互部件）
+function observeItem(obj)
+    -- 过滤小块模型/非交互部件
+    local partCount = 0
+    for _ in pairs(obj:GetDescendants()) do
+        partCount += 1
+        if partCount > 15 then break end
+    end
+    if partCount <= 15 then return nil end
+
+    if obj:IsA("Model") then
+        return obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
+    elseif obj:IsA("BasePart") then
+        return obj
+    end
+    return nil
+end
+
+-- 创建透视标签
+function createItemLabel(part, text, color)
+    if not part then return end
+    
+    for _, child in ipairs(part:GetChildren()) do
+        if child:IsA("BillboardGui") then
+            child:Destroy()
+        end
+    end
+    
+    local billboard = Instance.new("BillboardGui")
+    billboard.Size = UDim2.new(3, 0, 1.5, 0)
+    billboard.Adornee = part
+    billboard.AlwaysOnTop = true
+    billboard.Parent = part
+    billboard.StudsOffset = Vector3.new(0, 2, 0)
+    
+    local textLabel = Instance.new("TextLabel")
+    textLabel.Size = UDim2.new(1, 0, 1, 0)
+    textLabel.BackgroundTransparency = 1
+    textLabel.Text = text
+    textLabel.TextColor3 = color
+    textLabel.TextSize = 12
+    textLabel.Font = Enum.Font.SourceSansBold
+    textLabel.TextStrokeTransparency = 0.3
+    textLabel.TextStrokeColor3 = Color3.new(0, 0, 0)
+    textLabel.Parent = billboard
+    
+    return billboard
+end
+
+-- 应用透视效果
+function applyItemEffect(part, color)
+    if not part then return end
+    part.Color = color 
+    part.Material = Enum.Material.Neon
+    part.Transparency = 0.15
+end
+
+-- 发送怪物通知
+function sendMonsterAlert(monsterName)
+    StarterGui:SetCore("SendNotification", {
+        Title = "🚨 怪物警报",
+        Text = "已发现: " .. monsterName,
+        Duration = 5
+    })
+    print("检测到怪物: " .. monsterName)
+end
+
+-- 自动互动逻辑
+function autoInteract()
+    local character = player.Character
+    if not character then return end
+    
+    local rootPart = character:FindFirstChild("HumanoidRootPart")
+    if not rootPart then return end
+    
+    for _, obj in ipairs(Workspace:GetDescendants()) do
+        local part = observeItem(obj)
+        if part and (rootPart.Position - part.Position).Magnitude < 10 then
+            -- 自动交互可开门、钥匙、道具等
+            if string.find(obj.Name, "Door") and obj:FindFirstChild("ClickDetector") then
+                fireclickdetector(obj:FindFirstChild("ClickDetector"))
+            elseif string.find(obj.Name, "Key") or string.find(obj.Name, "Flashlight") or 
+                   string.find(obj.Name, "Medkit") or string.find(obj.Name, "Lockpick") or
+                   string.find(obj.Name, "Crucifix") or string.find(obj.Name, "Vitamins") or
+                   string.find(obj.Name, "Coin") or string.find(obj.Name, "Drawer") or
+                   string.find(obj.Name, "NightVision") then
+                local clickDetector = obj:FindFirstChild("ClickDetector")
+                if clickDetector then
+                    fireclickdetector(clickDetector)
+                end
+            end
+        end
+    end
+end
+
+-- 场景扫描逻辑
+function scanScene()
+    for _, obj in ipairs(Workspace:GetDescendants()) do
+        local part = observeItem(obj)
+        if part and not trackedItems[obj] then
+            -- 可开门透视（跳过关闭的隐藏门）
+            if string.find(obj.Name, "Door") and not string.find(obj.Name, "Hidden") then
+                applyItemEffect(part, itemConfig.openableDoor.color)
+                createItemLabel(part, itemConfig.openableDoor.label, itemConfig.openableDoor.color)
+                trackedItems[obj] = true
+                
+            -- 柜子透视
+            elseif string.find(obj.Name, "Cabinet") or string.find(obj.Name, "Locker") then
+                applyItemEffect(part, itemConfig.cabinet.color)
+                createItemLabel(part, itemConfig.cabinet.label, itemConfig.cabinet.color)
+                trackedItems[obj] = true
+                
+            -- 躲藏点透视（跳过其前方的门）
+            elseif string.find(obj.Name, "Hide") or string.find(obj.Name, "Closet") then
+                applyItemEffect(part, itemConfig.hideSpot.color)
+                createItemLabel(part, itemConfig.hideSpot.label, itemConfig.hideSpot.color)
+                trackedItems[obj] = true
+                
+                -- 隐藏躲藏点前方的门透视
+                for _, door in ipairs(Workspace:GetDescendants()) do
+                    if string.find(door.Name, "Door") and 
+                       (door.Position - obj.Position).Magnitude < 10 then
+                        trackedItems[door] = true -- 标记为已跟踪，避免重复透视
+                    end
+                end
+                
+            -- 钥匙透视
+            elseif string.find(obj.Name, "Key") then
+                applyItemEffect(part, itemConfig.key.color)
+                createItemLabel(part, itemConfig.key.label, itemConfig.key.color)
+                trackedItems[obj] = true
+                
+            -- 十字架透视
+            elseif string.find(obj.Name, "Crucifix") then
+                applyItemEffect(part, itemConfig.crucifix.color)
+                createItemLabel(part, itemConfig.crucifix.label, itemConfig.crucifix.color)
+                trackedItems[obj] = true
+                
+            -- 维他命透视
+            elseif string.find(obj.Name, "Vitamins") then
+                applyItemEffect(part, itemConfig.vitamins.color)
+                createItemLabel(part, itemConfig.vitamins.label, itemConfig.vitamins.color)
+                trackedItems[obj] = true
+                
+            -- 撬锁器透视
+            elseif string.find(obj.Name, "Lockpick") then
+                applyItemEffect(part, itemConfig.lockpick.color)
+                createItemLabel(part, itemConfig.lockpick.label, itemConfig.lockpick.color)
+                trackedItems[obj] = true
+                
+            -- 金币透视
+            elseif string.find(obj.Name, "Coin") then
+                applyItemEffect(part, itemConfig.coin.color)
+                createItemLabel(part, itemConfig.coin.label, itemConfig.coin.color)
+                trackedItems[obj] = true
+                
+            -- 抽屉透视
+            elseif string.find(obj.Name, "Drawer") then
+                applyItemEffect(part, itemConfig.drawer.color)
+                createItemLabel(part, itemConfig.drawer.label, itemConfig.drawer.color)
+                trackedItems[obj] = true
+                
+            -- 夜视仪透视
+            elseif string.find(obj.Name, "NightVision") then
+                applyItemEffect(part, itemConfig.nightvision.color)
+                createItemLabel(part, itemConfig.nightvision.label, itemConfig.nightvision.color)
+                trackedItems[obj] = true
+                
+            -- 怪物检测
+            elseif string.find(obj.Name, "Rush") and not detectedMonsters["Rush"] then
+                applyItemEffect(part, itemConfig.monster.color)
+                createItemLabel(part, itemConfig.monster.label, itemConfig.monster.color)
+                trackedItems[obj] = true
+                detectedMonsters["Rush"] = true
+                sendMonsterAlert("Rush")
+            elseif string.find(obj.Name, "Ambush") and not detectedMonsters["Ambush"] then
+                applyItemEffect(part, itemConfig.monster.color)
+                createItemLabel(part, itemConfig.monster.label, itemConfig.monster.color)
+                trackedItems[obj] = true
+                detectedMonsters["Ambush"] = true
+                sendMonsterAlert("Ambush")
+            elseif string.find(obj.Name, "Figure") and not detectedMonsters["Figure"] then
+                applyItemEffect(part, itemConfig.monster.color)
+                createItemLabel(part, itemConfig.monster.label, itemConfig.monster.color)
+                trackedItems[obj] = true
+                detectedMonsters["Figure"] = true
+                sendMonsterAlert("Figure")
+            end
+        end
+    end
+end
+
+-- 定期检测新刷出的怪物
+spawn(function()
+    while wait(0.225) do
+        for _, obj in ipairs(Workspace:GetDescendants()) do
+            local part = observeItem(obj)
+            if part then
+                if string.find(obj.Name, "Rush") and not detectedMonsters["Rush"] then
+                    applyItemEffect(part, itemConfig.monster.color)
+                    createItemLabel(part, itemConfig.monster.label, itemConfig.monster.color)
+                    trackedItems[obj] = true
+                    detectedMonsters["Rush"] = true
+                    sendMonsterAlert("Rush")
+                elseif string.find(obj.Name, "Ambush") and not detectedMonsters["Ambush"] then
+                    applyItemEffect(part, itemConfig.monster.color)
+                    createItemLabel(part, itemConfig.monster.label, itemConfig.monster.color)
+                    trackedItems[obj] = true
+                    detectedMonsters["Ambush"] = true
+                    sendMonsterAlert("Ambush")
+                elseif string.find(obj.Name, "Figure") and not detectedMonsters["Figure"] then
+                    applyItemEffect(part, itemConfig.monster.color)
+                    createItemLabel(part, itemConfig.monster.label, itemConfig.monster.color)
+                    trackedItems[obj] = true
+                    detectedMonsters["Figure"] = true
+                    sendMonsterAlert("Figure")
+                end
+            end
+        end
+    end
+end)
+
+-- 主循环
+RunService.RenderStepped:Connect(function()
+    scanScene()
+    autoInteract()
+    blockEyesCompletely()
+end)
+
+-- 速度锁定（强制22）
+function lockSpeed()
+    local character = player.Character
+    if character then
+        local humanoid = character:FindFirstChild("Humanoid")
+        if humanoid then
+            humanoid.WalkSpeed = 22
+        end
+    end
+end
+
+-- 角色重生重置
+player.CharacterAdded:Connect(function()
+    wait(0.1)
+    lockSpeed()
+    blockEyesCompletely()
+end)
+
+-- 初始设置
+lockSpeed()
+blockEyesCompletely()
+
+print("精准透视系统已激活")
+print("功能: 可开门透视 + 躲藏点透视(隐藏前方门) + 怪物检测 + Eyes屏蔽")
+print("速度: 强制锁定22")
